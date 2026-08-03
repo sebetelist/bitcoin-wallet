@@ -1,4 +1,4 @@
-# Python 3.8.10 64, UTF-8 #
+# Python 3.11.9 64, UTF-8 #
 
 from os import remove, mkdir, path
 from sys import exit, argv
@@ -15,9 +15,9 @@ from datetime import datetime, timedelta
 from ntplib import NTPClient
 from bit import PrivateKeyTestnet as Key
 from PIL import Image
-from bs4 import BeautifulSoup
 from random import sample
-from decouple import config
+from decouple import config, UndefinedValueError
+from threading import Thread
 
 from PyQt5.QtWidgets import QApplication, QDesktopWidget, QMainWindow, QWidget, QComboBox
 from PyQt5.QtWidgets import QMessageBox, QLabel, QTextEdit, QStatusBar, QMenuBar
@@ -27,7 +27,7 @@ from PyQt5.QtGui import QIcon, QFont, QPixmap
 from bit.exceptions import InsufficientFunds
 from decimal import DecimalException
 
-# класс отвечающий за вызов всплывающего окна отсутствия интернета
+# class responsible for showing the popup when there's no internet connection
 
 
 class PopUp(QWidget):
@@ -56,46 +56,140 @@ class PopUp(QWidget):
         self.move(qr.topLeft())
 
 
-# подключение к базе данных
+# connect to the database
 
 conn = connect('database.db')
 c = conn.cursor()
 
-# парсинг средней цены и лучшей комиссии
+# fetch fee and price via public APIs instead of scraping bitaps.com HTML —
+# more reliable and doesn't run into anti-bot protection.
+# primary source + two fallbacks in case one is unreachable/slow.
 
-url = 'https://bitaps.com/'
-try:
-    response = get(url)
-    soup = BeautifulSoup(response.text, 'html.parser')
-    best_fee = soup.find('span', class_="pl-1 pr-1 bold")
-    average_price = soup.find('h2', class_="text-right pr-1 mb-0 pb-0")
-except:
-    app = QApplication(argv)
-    ex = PopUp()
-    exit(app.exec_())
+FEE_SOURCES = [
+    'https://mempool.space/api/v1/fees/recommended',
+    'https://blockstream.info/api/fee-estimates',
+]
+PRICE_SOURCES = [
+    'https://mempool.space/api/v1/prices',
+    'https://blockchain.info/ticker',
+]
 
-# gpg шифрование
+headers = {
+    'User-Agent': (
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+        'AppleWebKit/537.36 (KHTML, like Gecko) '
+        'Chrome/131.0.0.0 Safari/537.36'
+    )
+}
+
+
+def _fetch_fee():
+    # mempool.space: {"fastestFee":.., "halfHourFee":.., ...}
+    try:
+        r = get(FEE_SOURCES[0], headers=headers, timeout=5)
+        if r.status_code == 200:
+            return str(r.json().get('halfHourFee', 'N/A'))
+    except Exception as error:
+        print('mempool.space (fees) unavailable:', error)
+
+    # fallback: blockstream.info: {"1": 30.1, "2": 25.4, "3": ..., "6": ...}
+    try:
+        r = get(FEE_SOURCES[1], headers=headers, timeout=5)
+        if r.status_code == 200:
+            data = r.json()
+            fee = data.get('3') or data.get('6')
+            if fee is not None:
+                return str(round(fee))
+    except Exception as error:
+        print('blockstream.info (fees) unavailable:', error)
+
+    return 'N/A'
+
+
+def _fetch_price():
+    # mempool.space: {"USD":.., "EUR":.., ...}
+    try:
+        r = get(PRICE_SOURCES[0], headers=headers, timeout=5)
+        if r.status_code == 200:
+            usd = r.json().get('USD')
+            if usd is not None:
+                return '$ ' + str(usd)
+    except Exception as error:
+        print('mempool.space (prices) unavailable:', error)
+
+    # fallback: blockchain.info: {"USD": {"last": 12345.6, ...}, ...}
+    try:
+        r = get(PRICE_SOURCES[1], headers=headers, timeout=5)
+        if r.status_code == 200:
+            usd = r.json().get('USD', {}).get('last')
+            if usd is not None:
+                return '$ ' + str(round(usd, 2))
+    except Exception as error:
+        print('blockchain.info (prices) unavailable:', error)
+
+    return '$ N/A'
+
+
+def fetch_fee_and_price():
+    """Returns (best_fee_text, average_price_text), trying the primary
+    API first and falling back to a secondary one on timeout/failure."""
+    return _fetch_fee(), _fetch_price()
+
+
+def _load_fee_and_price_async():
+    # runs in a background thread so the main window can appear
+    # immediately instead of freezing on startup while waiting on
+    # the network (each source can take up to 5s to time out)
+    global best_fee_text, average_price_text
+    best_fee_text, average_price_text = fetch_fee_and_price()
+
+
+# placeholders shown until the background fetch above finishes; the
+# 'refresh' buttons in the app call fetch_fee_and_price() directly to
+# get a fresh value on demand
+best_fee_text = 'N/A'
+average_price_text = '$ N/A'
+Thread(target=_load_fee_and_price_async, daemon=True).start()
+
+# built-in fallback word list used by generate_pass() if the remote
+# word list (word_site) can't be reached — keeps passphrase generation
+# working even offline
+FALLBACK_PASSPHRASE_WORDS = [
+    b'amber', b'anchor', b'apple', b'arrow', b'aspen', b'basil', b'birch',
+    b'canyon', b'cedar', b'cliff', b'cloud', b'coral', b'crane', b'crimson',
+    b'dawn', b'delta', b'ember', b'falcon', b'feather', b'forest', b'garnet',
+    b'glacier', b'granite', b'harbor', b'hazel', b'hollow', b'ivory', b'jasper',
+    b'juniper', b'lagoon', b'lantern', b'lunar', b'maple', b'marsh', b'meadow',
+    b'mesa', b'meteor', b'mirage', b'moss', b'nectar', b'nova', b'oasis',
+    b'onyx', b'opal', b'orchid', b'pebble', b'phoenix', b'pine', b'prairie',
+    b'quartz', b'raven', b'reef', b'ridge', b'river', b'sage', b'shadow',
+    b'shore', b'sierra', b'silver', b'sky', b'slate', b'sparrow', b'spring',
+    b'storm', b'summit', b'sunset', b'thistle', b'thunder', b'tide', b'timber',
+    b'topaz', b'tundra', b'valley', b'velvet', b'violet', b'willow', b'zephyr',
+]
+
+# gpg encryption
 
 gpg = GPG()
 gpg.encoding = 'utf-8'
 encrypt_path = path.join('encrypted/')
 
-# ntp сервер
+# ntp server
 
 ntp = NTPClient()
 
-# ссылка на хеш транзакции
+# link to the transaction hash
 
 url_hash = 'https://www.blockchain.com/btc-testnet/tx/'
 
-'''Класс Window отвечает за создание основного окна программы.'''
+'''The Window class is responsible for creating the program's main window.'''
 
-# класс создания основного приложения
+# class that creates the main application
 
 
 class Window(QMainWindow):
 
-    def __init__(self):  # стартовая страница программы
+    def __init__(self):  # starting page of the program
 
         super(Window, self).__init__()
 
@@ -293,7 +387,7 @@ class Window(QMainWindow):
 
         self.load_settings()
 
-    # окно создания учётной записи с имеющимся закрытым ключом
+    # window for creating an account with an existing private key
 
     def registration_key_GUI(self):
         self.registration_GUI()
@@ -334,7 +428,7 @@ class Window(QMainWindow):
 
         self.reg_back_btn.clicked.connect(self.reg_key_close)
 
-    # создание окна виджетов авторизации пользователя
+    # create the user authorization widgets window
 
     def auth_GUI(self):
         self.action_dark.triggered.connect(self.dark_theme_authorization)
@@ -420,7 +514,7 @@ class Window(QMainWindow):
         self.login_btn.clicked.connect(self.check_login)
         self.login_back_btn.clicked.connect(self.close_authorization)
 
-    # закрытие авторизации
+    # close authorization
 
     def close_authorization(self):
         self.user_lbl.close()
@@ -436,7 +530,7 @@ class Window(QMainWindow):
 
         self.widget.show()
 
-    # проверка имени пользователя(строка не должна быть пустой)
+    # check the username (must not be empty)
 
     def auth_user(self):
         if self.action_dark.isChecked():
@@ -453,7 +547,7 @@ class Window(QMainWindow):
         else:
             self.warning_log.clear()
 
-    # проверка пароля пользователя(строка не должна быть пустой)
+    # check the user password (must not be empty)
 
     def auth_pass(self):
         if self.action_dark.isChecked():
@@ -470,7 +564,7 @@ class Window(QMainWindow):
         else:
             self.warning_log.clear()
 
-    # проверка логина
+    # check login
 
     def check_login(self):
         global name
@@ -622,7 +716,7 @@ class Window(QMainWindow):
                 except (Exception, Error):
                     pass
 
-    # увеличение счётчика
+    # increment the counter
 
     def count_commit(self):
         global name
@@ -630,7 +724,7 @@ class Window(QMainWindow):
                   (name, ))
         conn.commit()
 
-    # окно пользователя после входа в свой аккаунт
+    # user window after logging into their account
 
     def user_interface_GUI(self):
         global name
@@ -760,8 +854,7 @@ class Window(QMainWindow):
         font.setFamily("Roboto, Black")
         self.user_average_price.setFont(font)
         self.user_average_price.setObjectName("user_average_price")
-        self.user_average_price.setText(
-            '$ '+''.join(average_price.find('b').stripped_strings))
+        self.user_average_price.setText(average_price_text)
         self.user_average_price.show()
 
         self.user_QR_segwit = QLabel(self)
@@ -852,28 +945,25 @@ class Window(QMainWindow):
         self.user_segwit_QR_show.clicked.connect(self.user_show_segwit_QR)
         self.user_legacy_QR_show.clicked.connect(self.user_show_legacy_QR)
 
-    # показать segwit qr
+    # show segwit qr
 
     def user_show_segwit_QR(self):
         self.user_QR_legacy.close()
         self.user_QR_segwit.show()
 
-    # показать legacy qr
+    # show legacy qr
 
     def user_show_legacy_QR(self):
         self.user_QR_segwit.close()
         self.user_QR_legacy.show()
 
-    # кнопка обновления цены биткоина
+    # bitcoin price refresh button
 
     def user_price_refresh(self):
-        response = get(url)
-        soup = BeautifulSoup(response.text, 'html.parser')
-        average_price = soup.find('h2', class_="text-right pr-1 mb-0 pb-0")
-        self.user_average_price.setText(
-            '$ '+''.join(average_price.find('b').stripped_strings))
+        _, price_text = fetch_fee_and_price()
+        self.user_average_price.setText(price_text)
 
-    # окно хеш транзакций юзера
+    # user's transaction hash window
 
     def user_interface_hash(self):
         global name
@@ -936,7 +1026,7 @@ class Window(QMainWindow):
 
         self.user_log_exit_hash.clicked.connect(self.close_user_interface_hash)
 
-    # закрытие окна хеш транзакций юзера
+    # close the user's transaction hash window
 
     def close_user_interface_hash(self):
 
@@ -946,7 +1036,7 @@ class Window(QMainWindow):
         self.log_out.show()
         self.user_interface_GUI()
 
-    # окно отправки биткоинов юзера
+    # user's send bitcoins window
 
     def user_interface_send_bitcoins_GUI(self):
 
@@ -1002,7 +1092,7 @@ class Window(QMainWindow):
 
         self.user_send_btn_rej.clicked.connect(self.user_close_send)
 
-    # присваивание строке отправителя закрытый ключ юзера
+    # assign the user's private key to the sender field
 
     def user_sender(self):
         global name
@@ -1016,7 +1106,7 @@ class Window(QMainWindow):
         self.sender_res.setText(decrypt_cipher)
         self.sender_res.hide()
 
-    # закрытие окна отправки биткоинов юзера
+    # close the send bitcoins window
 
     def user_close_send(self):
         self.sender_res.close()
@@ -1037,7 +1127,7 @@ class Window(QMainWindow):
         self.log_out.show()
         self.user_interface_GUI()
 
-    # закрытие окна отправки биткоинов юзера
+    # close the send bitcoins window
 
     def close_user_interface_send_bitcoins_GUI(self):
         self.user_recipient.close()
@@ -1055,7 +1145,7 @@ class Window(QMainWindow):
         self.log_out.show()
         self.user_interface_GUI()
 
-    # окно регистрации
+    # registration window
 
     def registration_GUI(self):
         self.action_dark.triggered.connect(self.dark_theme_registration)
@@ -1193,14 +1283,24 @@ QCheckBox {
 
         self.password_show_check.stateChanged.connect(self.show_pass)
 
-    # генератор парольных фраз
+    # passphrase generator
 
     def generate_pass(self):
         self.password_edit_reg.clear()
 
-        word_site = config('word_site')
-        response = get(word_site)
-        WORDS = response.content.splitlines()
+        # 'word_site' can be overridden via .env; falls back to the classic
+        # public MIT word list if not set
+        word_site = config(
+            'word_site', default='https://www.mit.edu/~ecprice/wordlist.10000')
+
+        try:
+            response = get(word_site, headers=headers, timeout=8)
+            WORDS = response.content.splitlines()
+            if not WORDS:
+                raise ValueError('empty word list')
+        except Exception as error:
+            print('Failed to fetch word list, using built-in fallback:', error)
+            WORDS = FALLBACK_PASSPHRASE_WORDS
 
         list_password = []
 
@@ -1224,7 +1324,7 @@ QCheckBox {
         list_password = list_password.title().replace(' ', '')
         self.password_edit_reg.setText(list_password)
 
-    # чекбокс, отвечающий за переключения мода для пароля
+    # checkbox that toggles the password display mode
 
     def show_pass(self):
         if self.password_show_check.isChecked():
@@ -1232,7 +1332,7 @@ QCheckBox {
         else:
             self.password_edit_reg.setEchoMode(QLineEdit.Password)
 
-    # проверка на закрытый ключ в регистрации для I have a key
+    # check the private key on registration for 'I have a key'
 
     def key_reg(self):
         global my_wallet
@@ -1259,7 +1359,7 @@ QCheckBox {
             self.key_edit_reg.setStyleSheet(
                 "background-color: rgb(255, 175, 175);")
 
-    # проверка на правильность почты в регистации
+    # check that the e-mail is valid on registration
 
     def mail_reg(self):
         if self.action_dark.isChecked():
@@ -1296,7 +1396,7 @@ QCheckBox {
                 self.mail_edit_reg.setStyleSheet(
                     "background-color: rgb(255, 175, 175);")
 
-    # проверка на правильность пароля в регистрации
+    # check that the password is valid on registration
 
     def password_reg(self):
         if self.action_dark.isChecked():
@@ -1318,7 +1418,7 @@ QCheckBox {
             self.warning_reg.setText('Correct')
 
 
-    # кнопка регистрации, повтор проверки условий
+    # registration button, re-check the conditions
 
     def pass_registration(self):
         global key
@@ -1400,7 +1500,7 @@ QCheckBox {
             if accept_key and accept_mail and accept_pass == 1:
                 self.success_pass_reg()
 
-    # регистрация успешна
+    # registration successful
 
     def success_pass_reg(self):
         global name
@@ -1448,7 +1548,7 @@ QCheckBox {
 
         self.success_btn.clicked.connect(self.pass_ok_close)
 
-    # кнопка ок в успешной регистрации
+    # OK button on successful registration
 
     def pass_ok_close(self):
         self.success_reg.close()
@@ -1459,7 +1559,7 @@ QCheckBox {
         self.have_a_key.show()
         self.widget.show()
 
-    # закрытие успешной регистрации
+    # close the successful-registration screen
 
     def pass_registration_close(self):
         self.mail_lbl_reg.close()
@@ -1477,7 +1577,7 @@ QCheckBox {
         except AttributeError:
             pass
 
-    # закрытие виджетов регистрции, открытие окна логина
+    # close the registration widgets, open the login window
 
     def reg_auth(self):
         self.mail_lbl_reg.close()
@@ -1493,7 +1593,7 @@ QCheckBox {
         self.registration.show()
         self.auth_GUI()
 
-    # закрытие регистрации
+    # close registration
 
     def reg_close(self):
         self.mail_lbl_reg.close()
@@ -1511,7 +1611,7 @@ QCheckBox {
 
         self.widget.show()
 
-    # выйти из аккаунта
+    # log out of the account
 
     def log_out_account(self):
 
@@ -1541,7 +1641,7 @@ QCheckBox {
 
         self.widget.show()
 
-    # светлая тема логина
+    # light theme for login
 
     def light_theme_log(self):
         self.user_wallet_segwit.setStyleSheet(
@@ -1574,7 +1674,7 @@ QCheckBox {
         self.user_log_btn_send.clicked.connect(self.light_theme_send_user)
         self.user_log_btn_hash.clicked.connect(self.light_theme_hash_user)
 
-    # светлая тема для главного меню
+    # light theme for the main menu
 
     def light_theme(self):
         self.action_light.setChecked(True)
@@ -1621,7 +1721,7 @@ QCheckBox {
         self.registration.clicked.connect(self.light_theme_registration)
         self.have_a_key.clicked.connect(self.light_theme_key_registration)
 
-    # светлая тема для окна I have a key
+    # light theme for the 'I have a key' window
 
     def light_theme_key_registration(self):
         self.mail_lbl_reg.setStyleSheet("color: black;")
@@ -1647,7 +1747,7 @@ QCheckBox {
         self.success_reg.setStyleSheet("color: rgb(11, 170, 0);")
         self.password_show_check.setStyleSheet('color: black;')
 
-    # светлая тема авторизации
+    # light theme for authorization
 
     def light_theme_authorization(self):
         self.user_lbl.setStyleSheet("color: black;")
@@ -1662,7 +1762,7 @@ QCheckBox {
                                            QPushButton:hover{background-color: rgb(74, 255, 237)}
                                            QPushButton{color: black};""")
 
-    # светлая тема регистрации
+    # light theme for registration
 
     def light_theme_registration(self):
         self.mail_lbl_reg.setStyleSheet("color: black;")
@@ -1686,7 +1786,7 @@ QCheckBox {
         self.success_reg.setStyleSheet("color: rgb(11, 170, 0);")
         self.password_show_check.setStyleSheet('color: black;')
 
-    # тёмная тема для логина
+    # dark theme for login
 
     def dark_theme_log(self):
         self.user_wallet_segwit.setStyleSheet(
@@ -1720,7 +1820,7 @@ QCheckBox {
         self.user_log_btn_send.clicked.connect(self.dark_theme_send_user)
         self.user_log_btn_hash.clicked.connect(self.dark_theme_hash_user)
 
-    # тёмная тема для главного меню
+    # dark theme for the main menu
 
     def dark_theme(self):
         self.action_light.setChecked(False)
@@ -1767,7 +1867,7 @@ QCheckBox {
         self.registration.clicked.connect(self.dark_theme_registration)
         self.have_a_key.clicked.connect(self.dark_theme_key_registration)
 
-    # тёмная тема для I have a key
+    # dark theme for 'I have a key'
 
     def dark_theme_key_registration(self):
         self.mail_lbl_reg.setStyleSheet("color: rgb(222, 225, 231);")
@@ -1796,7 +1896,7 @@ QCheckBox {
         self.success_reg.setStyleSheet("color: rgb(11, 170, 0);")
         self.password_show_check.setStyleSheet('color: rgb(222, 225, 231);')
 
-    # тёмная тема для авторизации
+    # dark theme for authorization
 
     def dark_theme_authorization(self):
         self.user_lbl.setStyleSheet("color: rgb(222, 225, 231);")
@@ -1811,7 +1911,7 @@ QCheckBox {
                                            QPushButton:hover{background-color: rgb(117, 125, 147)}
                                            QPushButton{color: rgb(222, 225, 231)};""")
 
-    # тёмная тема для регистрации
+    # dark theme for registration
 
     def dark_theme_registration(self):
         self.mail_lbl_reg.setStyleSheet("color: rgb(222, 225, 231);")
@@ -1837,7 +1937,7 @@ QCheckBox {
         self.success_reg.setStyleSheet("color: rgb(11, 170, 0);")
         self.password_show_check.setStyleSheet('color: rgb(222, 225, 231);')
 
-    # светлая тема для генерации кошельков
+    # light theme for wallet generation
 
     def light_theme_gen(self):
 
@@ -1851,7 +1951,7 @@ QCheckBox {
         self.generate_btn_lbl.setStyleSheet("color: black;")
         self.generate_btn_lbl1.setStyleSheet("color: black;")
 
-    # тёмная тема для генерации кошельков
+    # dark theme for wallet generation
 
     def dark_theme_gen(self):
         self.generate_btn_wallet.setStyleSheet("""QPushButton:!hover{background-color: rgb(55,60,71)}
@@ -1864,7 +1964,7 @@ QCheckBox {
         self.generate_btn_lbl.setStyleSheet("color: rgb(222, 225, 231);")
         self.generate_btn_lbl1.setStyleSheet("color: rgb(222, 225, 231);")
 
-    # светлая тема для проверки баланса
+    # light theme for balance checking
 
     def light_theme_bal(self):
         self.balance_line.setStyleSheet("background-color: white;")
@@ -1898,7 +1998,7 @@ QCheckBox {
                                            QPushButton:hover{background-color: rgb(74, 255, 237)}
                                            QPushButton{color: black};""")
 
-    # тёмная тема для проверки баланса
+    # dark theme for balance checking
 
     def dark_theme_bal(self):
         self.balance_line.setStyleSheet(
@@ -1941,7 +2041,7 @@ QCheckBox {
                                            QPushButton:hover{background-color: rgb(117, 125, 147)}
                                            QPushButton{color: rgb(222, 225, 231)};""")
 
-    # светлая тема для отправки биткоинов
+    # light theme for sending bitcoins
 
     def light_theme_send(self):
         self.sender.setStyleSheet("background-color: white; color:black;")
@@ -1967,7 +2067,7 @@ QCheckBox {
                                            QPushButton:hover{background-color: rgb(74, 255, 237)}
                                            QPushButton{color: black};""")
 
-    # светлая тема для отправки биткоинов
+    # light theme for sending bitcoins
 
     def light_theme_send_user(self):
         self.recipient.setStyleSheet("background-color: white; color:black;")
@@ -1995,7 +2095,7 @@ QCheckBox {
 
         self.user_send_btn_rej.clicked.connect(self.light_theme_log)
 
-    # тёмная тема для отправки биткоинов
+    # dark theme for sending bitcoins
 
     def dark_theme_send(self):
         self.sender.setStyleSheet(
@@ -2029,7 +2129,7 @@ QCheckBox {
                                            QPushButton:hover{background-color: rgb(117, 125, 147)}
                                            QPushButton{color: rgb(222, 225, 231)};""")
 
-    # тёмная тема для отправки биткоинов
+    # dark theme for sending bitcoins
 
     def dark_theme_send_user(self):
         self.recipient.setStyleSheet(
@@ -2061,7 +2161,7 @@ QCheckBox {
                                            QPushButton{color: rgb(222, 225, 231)};""")
         self.user_send_btn_rej.clicked.connect(self.dark_theme_log)
 
-    # светлая тема для проверки хешей транзакций
+    # light theme for checking transaction hashes
 
     def light_theme_hash(self):
         self.lineEdit_hash.setStyleSheet("background-color: white;")
@@ -2078,7 +2178,7 @@ QCheckBox {
                                            QPushButton{color: black};""")
         self.hash_txt.setStyleSheet("background-color: white;")
 
-    # светлая тема для проверки хешей транзакций
+    # light theme for checking transaction hashes
 
     def light_theme_hash_user(self):
         self.user_log_exit_hash.setStyleSheet("""QPushButton:!hover{background-color: rgb(238,255,251)}
@@ -2087,7 +2187,7 @@ QCheckBox {
         self.user_log_hash_txt.setStyleSheet("background-color: white;")
         self.user_log_exit_hash.clicked.connect(self.light_theme_log)
 
-    # тёмная тема для просмотра хеша
+    # dark theme for viewing a hash
 
     def dark_theme_hash(self):
         self.lineEdit_hash.setStyleSheet(
@@ -2110,7 +2210,7 @@ QCheckBox {
                                            QPushButton{color: rgb(222, 225, 231)};""")
         self.hash_txt.setStyleSheet("background-color: rgb(222, 225, 231);")
 
-    # тёмная тема для проверки хешей транзакций
+    # dark theme for checking transaction hashes
 
     def dark_theme_hash_user(self):
         self.user_log_exit_hash.setStyleSheet("""QPushButton:!hover{background-color: rgb(55,60,71)}
@@ -2120,7 +2220,7 @@ QCheckBox {
             "background-color: rgb(222, 225, 231);")
         self.user_log_exit_hash.clicked.connect(self.dark_theme_log)
 
-    # закрытие генерации кошельков
+    # close wallet generation
 
     def close_auth_reg_generate_wallet_GUI(self):
         self.generate_btn_wallet.close()
@@ -2128,7 +2228,7 @@ QCheckBox {
         self.generate_btn_lbl.close()
         self.generate_btn_lbl1.close()
 
-    # интерфейс генерации кошелька
+    # wallet generation interface
 
     def generate_wallet_GUI(self):
 
@@ -2188,7 +2288,7 @@ QCheckBox {
         self.generate_btn_wallet.clicked.connect(self.generate_wallet)
         self.generate_btn_exit.clicked.connect(self.close_generate)
 
-    # закрытие баланса
+    # close balance
 
     def close_auth_reg_check_balance_GUI(self):
         self.balance_line.close()
@@ -2210,7 +2310,7 @@ QCheckBox {
         self.legacy_QR_show.close()
         self.QR_label_segwit.close()
 
-    # интерфейс проверки баланса
+    # balance-checking interface
 
     def check_balance_GUI(self):
         self.widget.hide()
@@ -2334,8 +2434,7 @@ QCheckBox {
         font.setFamily("Roboto, Black")
         self.average_price.setFont(font)
         self.average_price.setObjectName("average_price")
-        self.average_price.setText(
-            '$ '+''.join(average_price.find('b').stripped_strings))
+        self.average_price.setText(average_price_text)
 
         self.exit_balance = QPushButton(self)
         self.exit_balance.setGeometry(QRect(250, 395, 131, 41))
@@ -2398,28 +2497,25 @@ QCheckBox {
 
         self.balance_line.editingFinished.connect(self.check_balance)
 
-    # показать segwit QR
+    # show segwit QR
 
     def show_segwit_QR(self):
         self.QR_label_legacy.close()
         self.QR_label_segwit.show()
 
-    # показать legacy QR
+    # show legacy QR
 
     def show_legacy_QR(self):
         self.QR_label_segwit.close()
         self.QR_label_legacy.show()
 
-    # обновить среднюю цену на биткоин
+    # refresh the average bitcoin price
 
     def price_refresh(self):
-        response = get(url)
-        soup = BeautifulSoup(response.text, 'html.parser')
-        average_price = soup.find('h2', class_="text-right pr-1 mb-0 pb-0")
-        self.average_price.setText(
-            '$ '+''.join(average_price.find('b').stripped_strings))
+        _, price_text = fetch_fee_and_price()
+        self.average_price.setText(price_text)
 
-    # закрытие отправки биткоинов
+    # close send bitcoins
 
     def close_auth_reg_send_bitcoins_GUI(self):
         self.sender.close()
@@ -2438,7 +2534,7 @@ QCheckBox {
         self.QR_label_transaction.close()
         self.clipboard.close()
 
-    # интерфейс отправки биткоинов
+    # send bitcoins interface
 
     def send_bitcoins_GUI(self):
         self.widget.hide()
@@ -2536,7 +2632,10 @@ QCheckBox {
         font.setFamily("Roboto, Regular")
         self.fee_res.setFont(font)
         self.fee_res.setObjectName("fee_res")
-        num = round(float(best_fee.text))
+        try:
+            num = round(float(best_fee_text))
+        except (TypeError, ValueError):
+            num = 0
         self.fee_res.setText((str(num)))
         self.fee_res.show()
 
@@ -2613,7 +2712,7 @@ QCheckBox {
 
         self.send_btn_rej.clicked.connect(self.close_send)
 
-    # закрытие хешей транзакций
+    # close transaction hashes
 
     def close_auth_reg_hash_transactions_GUI(self):
         self.lineEdit_hash.close()
@@ -2623,7 +2722,7 @@ QCheckBox {
         self.hash_txt.close()
         self.exit_hash.close()
 
-    # интерфейс просмотра хешей транзакций
+    # transaction hash viewing interface
 
     def hash_transactions_GUI(self):
         self.widget.hide()
@@ -2703,7 +2802,7 @@ QCheckBox {
         self.exit_hash_gen.clicked.connect(self.close_hash_gen)
         self.lineEdit_hash.editingFinished.connect(self.hash_transactions)
 
-    # выход из генерации кошельков
+    # exit wallet generation
 
     def close_generate(self):
         self.generate_btn_wallet.close()
@@ -2712,7 +2811,7 @@ QCheckBox {
         self.generate_btn_lbl1.close()
         self.widget.show()
 
-    # выход с первой стриницы проверки баланса
+    # exit the first balance-check page
 
     def close_balance_gen(self):
         self.warning.close()
@@ -2721,7 +2820,7 @@ QCheckBox {
         self.exit_balance1.close()
         self.widget.show()
 
-    # выход из проверки баланса после ввода закрытого ключа
+    # exit balance checking after entering the private key
 
     def close_balance(self):
         self.you_wallet_segwit.close()
@@ -2741,7 +2840,7 @@ QCheckBox {
         self.QR_label_segwit.close()
         self.widget.show()
 
-    # выход со страницы отправки биткоинов
+    # exit the send-bitcoins page
 
     def close_send(self):
         self.sender.close()
@@ -2762,7 +2861,7 @@ QCheckBox {
 
         self.widget.show()
 
-    # выход с первой страницы просмотра хешей
+    # exit the first hash-viewing page
 
     def close_hash_gen(self):
         self.warning_hash.close()
@@ -2771,7 +2870,7 @@ QCheckBox {
         self.text_reminder.close()
         self.widget.show()
 
-    # выход со второй стриницы просмотра Хешей, после ввода ключа
+    # exit the second hash-viewing page, after entering the key
 
     def close_hash(self):
         self.hash_txt.close()
@@ -2779,23 +2878,23 @@ QCheckBox {
         self.text_reminder.close()
         self.widget.show()
 
-    # закрытие виджетов для I have a key
+    # close the 'I have a key' widgets
 
     def reg_key_close(self):
         self.key_lbl_reg.close()
         self.key_edit_reg.close()
 
-    # генерация кошельков
+    # wallet generation
 
     def generate_wallet(self):
-        # сохранение img в файл
+        # save the img to a file
         def save_img(img, img2, public_key, filename_public, filename_segwit):
             mkdir('wallets/' + public_key)
             path_os = path.join('wallets/')
 
             img.save(path.join(path_os + public_key, filename_public))
             img2.save(path.join(path_os + public_key, filename_segwit))
-        # запись сгенерированных кошельков в файл 'wallet.txt'
+        # write the generated wallets to the 'wallet.txt' file
 
         def name_wallet():
             filename = "wallet.txt"
@@ -2832,18 +2931,18 @@ QCheckBox {
             save_img(img, img2, public_key, filename_public, filename_segwit)
             name_wallet()
 
-    # очистка предупреждения и установка цвета для тёмной темы баланса
+    # clear the warning and set the color for the dark balance theme
     def setAndClear_balance_dark(self):
         self.balance_line.setStyleSheet(
             "background-color: rgb(222, 225, 231);")
         self.warning.clear()
 
-    # очистка предупреждения и установка цвета для светлой темы баланса
+    # clear the warning and set the color for the light balance theme
     def setAndClear_balance_light(self):
         self.balance_line.setStyleSheet("background-color: white;")
         self.warning.clear()
 
-    # проверка баланса
+    # check balance
 
     def check_balance(self):
         if self.action_dark.isChecked():
@@ -2852,7 +2951,7 @@ QCheckBox {
             self.balance_line.textEdited.connect(
                 self.setAndClear_balance_light)
 
-        # вывод баланса на страницу
+        # display the balance on the page
 
         def print_check_balance():
 
@@ -2898,8 +2997,8 @@ QCheckBox {
             img2 = Image.open('image2.png')
 
             width, height = 100, 100
-            res_img = img.resize((width, height), Image.ANTIALIAS)
-            res_img2 = img2.resize((width, height), Image.ANTIALIAS)
+            res_img = img.resize((width, height), Image.Resampling.LANCZOS)
+            res_img2 = img2.resize((width, height), Image.Resampling.LANCZOS)
 
             res_img.save('image.png')
             res_img2.save('image2.png')
@@ -2927,7 +3026,7 @@ QCheckBox {
             self.balance_line.setStyleSheet(
                 "background-color: rgb(255, 175, 175);")
 
-    # проверка правильности данных для отправителя
+    # validate the sender data
 
     def transaction_sender(self):
         if self.action_dark.isChecked():
@@ -2952,7 +3051,7 @@ QCheckBox {
             self.sender_res.setStyleSheet(
                 "background-color: rgb(255, 175, 175);")
 
-    # проверка правильности данных для получателя
+    # validate the recipient data
 
     def transaction_recipient(self):
         if self.action_dark.isChecked():
@@ -2989,12 +3088,12 @@ QCheckBox {
             self.recipient_res.setStyleSheet(
                 "background-color: rgb(255, 175, 175);")
 
-    # выбор текущей валюты
+    # select the current currency
 
     def transaction_currency(self):
         currency = self.currency_res.currentText()
 
-    # выбор текущей комиссии
+    # select the current fee
 
     def transaction_fee(self):
         if self.action_dark.isChecked():
@@ -3033,7 +3132,7 @@ QCheckBox {
             self.fee_res.setText('1')
             self.fee_res.setStyleSheet("background-color: rgb(255, 175, 175);")
 
-    # проверка правильности данных для суммы
+    # validate the amount data
 
     def transaction_sum(self):
         if self.action_dark.isChecked():
@@ -3066,7 +3165,7 @@ QCheckBox {
             self.warning_send.setText('Amount must contain a number')
             self.sum_res.setStyleSheet("background-color: rgb(255, 175, 175);")
 
-    # отправка криптовалюты
+    # send the cryptocurrency
 
     def send(self):
         try:
@@ -3098,7 +3197,7 @@ QCheckBox {
 
             img = Image.open('image.png')
             width, height = 120, 120
-            res_img = img.resize((width, height), Image.ANTIALIAS)
+            res_img = img.resize((width, height), Image.Resampling.LANCZOS)
             res_img.save('image.png')
             self.QR_label_transaction.setPixmap(QPixmap("image.png"))
             remove('image.png')
@@ -3138,19 +3237,19 @@ QCheckBox {
         if c != None:
             c.setText(data)
 
-    # очистка предупреждения и установка цвета для тёмной темы хеша
+    # clear the warning and set the color for the dark hash theme
 
     def setAndClear_hash_dark(self):
         self.lineEdit_hash.setStyleSheet(
             "background-color: rgb(222, 225, 231);")
         self.warning_hash.clear()
 
-    # очистка предупреждения и установка цвета для светлой темы хеша
+    # clear the warning and set the color for the light hash theme
     def setAndClear_hash_light(self):
         self.lineEdit_hash.setStyleSheet("background-color: white;")
         self.warning_hash.clear()
 
-    # просмотр хешей транзакций
+    # view transaction hashes
 
     def hash_transactions(self):
         if self.action_dark.isChecked():
@@ -3158,7 +3257,7 @@ QCheckBox {
         elif self.action_light.isChecked():
             self.lineEdit_hash.textEdited.connect(self.setAndClear_hash_light)
 
-        # вывод хешей на страницу
+        # display the hashes on the page
 
         def print_hash_transactions():
 
@@ -3193,7 +3292,7 @@ QCheckBox {
             self.lineEdit_hash.setStyleSheet(
                 "background-color: rgb(255, 175, 175);")
 
-    # шифровка ключа
+    # encrypt the key
 
     def crypt(self):
         global name
@@ -3208,7 +3307,7 @@ QCheckBox {
                 # armor=False
                 )
 
-    # расшифровка закрытого ключа
+    # decrypt the private key
 
     def decrypt(self):
         global name
@@ -3220,35 +3319,47 @@ QCheckBox {
             decrypted = gpg.decrypt(str(text), passphrase=password_input)
             f.close()
 
-    # отправка предупреждающего письма
+    # send the warning e-mail
 
     def send_warning_mail(self):
         global name
         global formatted_time
-        fromx = config('fromx')
         to = name
         message = MIMEText("""Someone tried to log into your BitcoinWallet account.
 After three unsuccessful attempts, we were forced to block your account.
 Your account will be unlocked in two hours. Unlock time """ + formatted_time)
         message['Subject'] = 'Your account has been blocked.'
-        message['From'] = fromx
         message['To'] = to
-        pass_bot = config('pass_bot')
 
-        smtpObj = SMTP('smtp.gmail.com', 587)
-        smtpObj.starttls()
-        smtpObj.ehlo()
-        smtpObj.login(fromx, pass_bot)
-        smtpObj.sendmail(fromx, to, message.as_string())
-        smtpObj.quit()
+        try:
+            fromx = config('fromx')
+            pass_bot = config('pass_bot')
+        except UndefinedValueError as error:
+            # .env is missing 'fromx' (sender gmail address) and/or
+            # 'pass_bot' (gmail app password) — skip sending instead
+            # of crashing the lockout flow
+            print('Cannot send warning e-mail, .env is not configured:', error)
+            return
 
-    # создание второго окна
+        message['From'] = fromx
+
+        try:
+            smtpObj = SMTP('smtp.gmail.com', 587)
+            smtpObj.starttls()
+            smtpObj.ehlo()
+            smtpObj.login(fromx, pass_bot)
+            smtpObj.sendmail(fromx, to, message.as_string())
+            smtpObj.quit()
+        except Exception as error:
+            print('Failed to send warning e-mail:', error)
+
+    # create the second window
 
     def openWin(self):
         self.secondWin = SecondWindow(self)
         self.secondWin.show()
 
-    # сохранение настроек выбора тем в файл 'config.ini'
+    # save the theme settings to the 'config.ini' file
 
     def save_settings(self):
         settings = QSettings(self.CONFIG, QSettings.IniFormat)
@@ -3256,7 +3367,7 @@ Your account will be unlocked in two hours. Unlock time """ + formatted_time)
         settings.setValue('DarkTheme', int(self.action_dark.isChecked()))
         settings.setValue('LightTheme', int(self.action_light.isChecked()))
 
-    # загрузка настроек из файла 'config.ini'
+    # load settings from the 'config.ini' file
 
     def load_settings(self):
         settings = QSettings(self.CONFIG, QSettings.IniFormat)
@@ -3270,7 +3381,7 @@ Your account will be unlocked in two hours. Unlock time """ + formatted_time)
         elif self.action_light.isChecked():
             self.light_theme()
 
-    # сохранить настройки при закрытии программы
+    # save settings on program close
 
     def closeEvent(self, e):
         global name
@@ -3284,18 +3395,18 @@ Your account will be unlocked in two hours. Unlock time """ + formatted_time)
             pass
         super().closeEvent(e)
 
-# класс, отвечающий за открытие окна помощи
+# class responsible for opening the help window
 
 
 class SecondWindow(QWidget):
 
-    # открытие окна
+    # open the window
 
     def __init__(self, parent=QMainWindow):
         super().__init__(parent, Qt.Window)
         self.build()
 
-    # создание виджетов
+    # create the widgets
 
     def build(self):
 
@@ -3341,7 +3452,7 @@ class SecondWindow(QWidget):
                                "<p align=\"justify\" style=\" margin-top:10px; margin-bottom:10px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><span style=\" font-size:9pt;\">SegWit address allows bitcoin to process more transactions at the same time. It does this by reducing the weight of a transaction on the blockchain. Higher transaction speed means lower transaction fees.</span></p>\n"
                                "<p align=\"justify\" style=\"-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-size:9pt;\"><br /></p></body></html>")
 
-# запуск приложения
+# run the application
 
 def application():
     app = QApplication(argv)
