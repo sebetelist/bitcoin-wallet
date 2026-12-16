@@ -19,3 +19,13 @@
 # virtual enviroment for bitcoin wallet
 .env
 # End of https://www.toptal.com/developers/gitignore/api/linux
+
+### BitcoinWallet ###
+# never commit private keys or secrets
+wallets/
+encrypted/
+.env
+venv/
+__pycache__/
+*.pyc
+database.db

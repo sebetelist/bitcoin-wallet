@@ -1,0 +1,8 @@
+qrcode
+requests
+python-gnupg
+ntplib
+bit
+Pillow
+python-decouple
+PyQt5
