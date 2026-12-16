@@ -28,3 +28,4 @@ encrypted/
 venv/
 __pycache__/
 *.pyc
+database.db
