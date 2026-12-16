@@ -2,7 +2,7 @@
 which creates the account for an existing private key."""
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QCheckBox, QFormLayout, QHBoxLayout, QLineEdit, QStackedWidget, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QCheckBox, QLineEdit, QStackedWidget, QVBoxLayout, QWidget
 
 from ...security.passphrase import generate_passphrase
 from ...services import auth
@@ -16,10 +16,7 @@ class RegisterPage(Page):
     def __init__(self, app, with_key=False):
         super().__init__(app)
         self.with_key = with_key
-
-        self.header.addStretch()
-        self.back_btn = widgets.button('Back', lambda: app.go('home'))
-        self.header.addWidget(self.back_btn)
+        self.add_back(lambda: app.go('home'))
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_form())
@@ -27,57 +24,56 @@ class RegisterPage(Page):
         self.body.addWidget(self.stack)
 
     def _build_form(self):
+        box, form = widgets.form_box(420)
+        self.key = widgets.line_edit(password=True)
+        self.key.setPlaceholderText('Private key (WIF)')
+        self.email = widgets.line_edit()
+        self.email.setPlaceholderText('you@example.com')
+        self.password = widgets.line_edit(password=True, read_only=True)
+        self.password.setPlaceholderText('Press "Generate password"')
+
+        if self.with_key:
+            form.addRow(widgets.field_label('Key'), self.key)
+            self.key.editingFinished.connect(self._check_key)
+        form.addRow(widgets.field_label('Email'), self.email)
+
+        self.show_password = QCheckBox('Show')
+        self.show_password.setFont(widgets.font())
+        self.show_password.setCursor(Qt.PointingHandCursor)
+        self.show_password.toggled.connect(
+            lambda on: self.password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        form.addRow(widgets.field_label('Password'), widgets.row(self.password, self.show_password))
+
+        self.generate_btn = widgets.button('Generate password', self.generate_password)
+        form.addRow('', self.generate_btn)
+
+        self.warning = widgets.warning_label()
+        form.addRow(self.warning)
+
+        self.register_btn = widgets.button('Create account', self.register, height=38, role='ok')
+        form.addRow('', self.register_btn)
+
+        self.email.editingFinished.connect(self._check_email)
+        return self._centered(box)
+
+    def _build_success(self):
+        box, layout = widgets.card(380, spacing=14)
+        message = widgets.label('Account created!', 15, bold=True, center=True)
+        message.setObjectName('success')
+        layout.addWidget(message)
+        layout.addWidget(widgets.muted_label(
+            'Your private key is encrypted with your password.\n'
+            'Keep the password safe: it cannot be recovered.', center=True))
+        layout.addWidget(widgets.button('Go to login', lambda: self.app.go('login'),
+                                        height=38, role='ok'))
+        return self._centered(box)
+
+    @staticmethod
+    def _centered(box):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-
-        form = QFormLayout()
-        form.setFormAlignment(Qt.AlignHCenter)
-        self.key = widgets.line_edit(password=True)
-        self.email = widgets.line_edit()
-        self.password = widgets.line_edit(password=True, read_only=True)
-        self.password.setPlaceholderText('Press "Generate"')
-        for field in (self.key, self.email):
-            field.setFixedWidth(300)
-        self.password.setFixedWidth(220)
-
-        if self.with_key:
-            form.addRow(widgets.label('Key', bold=True), self.key)
-            self.key.editingFinished.connect(self._check_key)
-        form.addRow(widgets.label('Email', bold=True), self.email)
-
-        password_row = QHBoxLayout()
-        password_row.addWidget(self.password)
-        self.show_password = QCheckBox('Show')
-        self.show_password.setFont(widgets.font())
-        self.show_password.toggled.connect(
-            lambda on: self.password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
-        password_row.addWidget(self.show_password)
-        form.addRow(widgets.label('Password', bold=True), password_row)
-        layout.addLayout(form)
-
-        self.generate_btn = widgets.button('Generate', self.generate_password, width=161)
-        layout.addWidget(self.generate_btn, alignment=Qt.AlignHCenter)
-
-        self.warning = widgets.warning_label()
-        layout.addWidget(self.warning)
-
-        self.register_btn = widgets.button('Register now', self.register, width=161, height=45)
-        layout.addWidget(self.register_btn, alignment=Qt.AlignHCenter)
-        layout.addStretch()
-
-        self.email.editingFinished.connect(self._check_email)
-        return page
-
-    def _build_success(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        message = widgets.label('You have successfully registered!', 16, center=True)
-        message.setObjectName('success')
-        layout.addWidget(message)
-        layout.addWidget(widgets.button('OK', lambda: self.app.go('login'), size=14,
-                                        width=101, role='ok'),
-                         alignment=Qt.AlignHCenter)
+        layout.addWidget(box, alignment=Qt.AlignHCenter)
         layout.addStretch()
         return page
 
@@ -88,7 +84,6 @@ class RegisterPage(Page):
             widgets.set_error(field, False)
         self.show_password.setChecked(False)
         self.warning.clear()
-        self.back_btn.show()
 
     # live validation (when a field loses focus)
 
@@ -127,7 +122,8 @@ class RegisterPage(Page):
     def _on_password(self, password):
         self.generate_btn.setEnabled(True)
         self.password.setText(password)
-        self.warning.setText('Remember this password: it cannot be recovered')
+        widgets.set_error(self.password, False)
+        self.warning.info('Remember this password: it cannot be recovered')
 
     def register(self):
         key = self.key.text().strip() if self.with_key else ''
@@ -145,7 +141,7 @@ class RegisterPage(Page):
             return
 
         self.register_btn.setEnabled(False)
-        self.warning.setText('Creating account…')
+        self.warning.info('Creating account…')
         run_async(auth.register, self.app.db, email, password, key,
                   on_done=self._on_registered, on_error=self._on_error)
 
@@ -153,7 +149,6 @@ class RegisterPage(Page):
         self.register_btn.setEnabled(True)
         self.password.clear()
         self.key.clear()
-        self.back_btn.hide()
         self.stack.setCurrentIndex(1)
 
     def _on_error(self, error):

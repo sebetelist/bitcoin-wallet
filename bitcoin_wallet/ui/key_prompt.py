@@ -9,27 +9,27 @@ from . import widgets
 
 class KeyPrompt(QWidget):
     accepted = pyqtSignal(object)  # bit Key
-    back = pyqtSignal()
 
-    def __init__(self, hint):
+    def __init__(self, title, hint):
         super().__init__()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(widgets.label(hint, center=True))
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        box, layout = widgets.card(460, spacing=10)
+        layout.addWidget(widgets.label(title, 13, bold=True))
+        layout.addWidget(widgets.muted_label(hint))
 
         self.key = widgets.line_edit(password=True)
-        self.key.setMinimumHeight(40)
+        self.key.setPlaceholderText('Private key (WIF)')
         self.key.returnPressed.connect(self._submit)
         layout.addWidget(self.key)
 
         self.warning = widgets.warning_label()
         layout.addWidget(self.warning)
+        layout.addWidget(widgets.button('Continue', self._submit, height=38, role='ok'))
 
-        buttons = widgets.button('OK', self._submit, width=131, height=41)
-        layout.addWidget(buttons, alignment=Qt.AlignHCenter)
-        layout.addWidget(widgets.button('Back', self.back.emit, width=131, height=41),
-                         alignment=Qt.AlignHCenter)
-        layout.addStretch()
+        outer.addWidget(box, alignment=Qt.AlignHCenter)
+        outer.addStretch()
 
     def reset(self):
         self.key.clear()

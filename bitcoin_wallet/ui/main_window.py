@@ -102,6 +102,8 @@ class MainWindow(QMainWindow):
     def set_theme(self, dark):
         (self.action_dark if dark else self.action_light).setChecked(True)
         QApplication.instance().setStyleSheet(stylesheet(dark))
+        for page in getattr(self, 'pages', {}).values():
+            page.on_theme_changed()
 
     def show_help(self):
         if self.help_window is None:

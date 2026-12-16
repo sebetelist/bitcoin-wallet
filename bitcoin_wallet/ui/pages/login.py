@@ -1,8 +1,5 @@
 """Login form."""
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QFormLayout
-
 from ...services import auth
 from ...services.wallet import load_key
 from .. import widgets
@@ -14,24 +11,20 @@ class LoginPage(Page):
     def __init__(self, app):
         super().__init__(app)
 
-        self.header.addStretch()
-        self.header.addWidget(widgets.button('Back', lambda: app.go('home')))
+        self.add_back(lambda: app.go('home'))
 
-        form = QFormLayout()
-        form.setFormAlignment(Qt.AlignHCenter)
+        box, form = widgets.form_box(380)
         self.email = widgets.line_edit()
-        self.email.setFixedWidth(260)
         self.password = widgets.line_edit(password=True)
-        self.password.setFixedWidth(260)
-        form.addRow(widgets.label('Email', bold=True), self.email)
-        form.addRow(widgets.label('Password', bold=True), self.password)
-        self.body.addLayout(form)
+        form.addRow(widgets.field_label('Email'), self.email)
+        form.addRow(widgets.field_label('Password'), self.password)
 
         self.warning = widgets.warning_label()
-        self.body.addWidget(self.warning)
+        form.addRow(self.warning)
 
-        self.login_btn = widgets.button('Login', self.login, width=131, height=41)
-        self.body.addWidget(self.login_btn, alignment=Qt.AlignHCenter)
+        self.login_btn = widgets.button('Login', self.login, height=40, role='ok')
+        form.addRow('', self.login_btn)
+        self.add_centered(box)
         self.body.addStretch()
 
         self.email.returnPressed.connect(self.password.setFocus)
@@ -52,7 +45,7 @@ class LoginPage(Page):
                 return
 
         self.login_btn.setEnabled(False)
-        self.warning.setText('Checking…')
+        self.warning.info('Checking…')
         run_async(auth.login, self.app.db, email, password,
                   on_done=lambda wif: self._on_success(email, wif),
                   on_error=self._on_error)

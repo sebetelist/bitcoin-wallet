@@ -2,7 +2,6 @@
 
 from PyQt5.QtWidgets import QStackedWidget
 
-from .. import widgets
 from ..key_prompt import KeyPrompt
 from ..wallet_view import WalletView
 from .base import Page
@@ -11,14 +10,13 @@ from .base import Page
 class BalancePage(Page):
     def __init__(self, app):
         super().__init__(app)
-        self.header.addStretch()
+        self.add_back(lambda: app.go('home'))
 
-        self.prompt = KeyPrompt('Enter the secret key to check the balance')
+        self.prompt = KeyPrompt('Check balance',
+                                'Enter a private key to see its addresses and balance. '
+                                'The key is not saved.')
         self.prompt.accepted.connect(self._show_wallet)
-        self.prompt.back.connect(lambda: app.go('home'))
-
         self.view = WalletView()
-        self.view.actions.addWidget(widgets.button('Exit', lambda: app.go('home'), width=131, height=41))
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self.prompt)

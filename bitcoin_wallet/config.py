@@ -11,7 +11,7 @@ SETTINGS_PATH = BASE_DIR / 'config.ini'
 ENCRYPTED_DIR = BASE_DIR / 'encrypted'
 WALLETS_DIR = BASE_DIR / 'wallets'
 
-WINDOW_SIZE = (620, 500)
+WINDOW_SIZE = (640, 540)
 
 # network
 HTTP_TIMEOUT = 5
@@ -29,7 +29,16 @@ WORDLIST_URL = 'https://www.mit.edu/~ecprice/wordlist.10000'
 
 NTP_SERVERS = ('ntp2.time.in.ua', 'pool.ntp.org')
 
-TX_EXPLORER_URL = 'https://www.blockchain.com/btc-testnet/tx/'
+# blockchain.com dropped testnet; mempool.space still shows testnet3
+TX_EXPLORER_URL = 'https://mempool.space/testnet/tx/'
+# Esplora APIs (testnet3), fastest first. Used for balances and to broadcast
+# transactions: bit's own backends are slow, partly dead, and hide errors.
+ESPLORA_URLS = (
+    'https://mempool.space/testnet/api',
+    'https://blockstream.info/testnet/api',
+)
+BROADCAST_URLS = tuple(url + '/tx' for url in ESPLORA_URLS)
+BROADCAST_TIMEOUT = 15
 
 # login lockout
 MAX_LOGIN_ATTEMPTS = 3
